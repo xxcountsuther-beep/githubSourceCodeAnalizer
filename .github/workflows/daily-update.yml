@@ -1,0 +1,24 @@
+name: Daily CVE & Docs Update
+on:
+  schedule:
+    - cron: "0 0 * * *"
+  workflow_dispatch:
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r backend/requirements.txt
+      - run: cd backend && python cron/daily_update.py
+        env:
+          DATABASE_PATH: ${{ github.workspace }}/backend/data/cve_cache.db
+          WINDOWS_DOCS_DIR: ${{ github.workspace }}/backend/data/windows_docs
+      - name: Commit updated CVE cache
+        run: |
+          git add backend/data/cve_cache.db backend/data/windows_docs || true
+          git commit -m "chore: daily CVE update $(date -u +%Y-%m-%d)" || true
+          git push

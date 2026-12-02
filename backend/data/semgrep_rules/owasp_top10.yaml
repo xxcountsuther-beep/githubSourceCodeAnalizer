@@ -1,0 +1,24 @@
+rules:
+  - id: owasp-hardcoded-secret
+    languages: [python, javascript, typescript]
+    pattern-either:
+      - pattern: |
+          $KEY = "..."
+      - pattern: |
+          $KEY: $TYPE = "..."
+    message: "Posible secreto o credencial codificada"
+    severity: WARNING
+    metadata:
+      cwe: CWE-798
+
+  - id: owasp-command-injection
+    languages: [python]
+    patterns:
+      - pattern-either:
+          - pattern: os.system(...)
+          - pattern: subprocess.call(..., shell=True, ...)
+          - pattern: subprocess.run(..., shell=True, ...)
+    message: "Posible inyección de comandos"
+    severity: ERROR
+    metadata:
+      cwe: CWE-78

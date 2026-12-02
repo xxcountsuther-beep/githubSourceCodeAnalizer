@@ -1,0 +1,20 @@
+rules:
+  - id: cwe-insecure-deserialization
+    languages: [python]
+    pattern-either:
+      - pattern: pickle.loads(...)
+      - pattern: yaml.load(...)
+    message: "Deserialización potencialmente insegura"
+    severity: ERROR
+    metadata:
+      cwe: CWE-502
+
+  - id: cwe-sql-injection
+    languages: [python]
+    pattern-either:
+      - pattern: $CURSOR.execute("..." + ...)
+      - pattern: $CURSOR.execute(f"...")
+    message: "Posible inyección SQL"
+    severity: ERROR
+    metadata:
+      cwe: CWE-89

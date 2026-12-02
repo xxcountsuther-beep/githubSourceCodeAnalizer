@@ -1,0 +1,40 @@
+services:
+  app:
+    build: ./backend
+    ports:
+      - "8000:8000"
+    environment:
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o-mini}
+      - FRONTEND_ORIGINS=${FRONTEND_ORIGINS:-http://localhost:3000}
+      - CLAMAV_HOST=clamav
+      - CLAMAV_PORT=3310
+      - DATABASE_URL=sqlite:////data/cve_cache.db
+      - DATABASE_PATH=/data/cve_cache.db
+      - WORK_DIR=/tmp/scans
+    volumes:
+      - scan_data:/data
+      - ./backend/data/semgrep_rules:/data/semgrep_rules:ro
+    depends_on:
+      - clamav
+    restart: unless-stopped
+
+  clamav:
+    image: clamav/clamav:1.4
+    ports:
+      - "3310:3310"
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+    ports:
+      - "3000:3000"
+    environment:
+      - NEXT_PUBLIC_API_URL=http://localhost:8000
+    depends_on:
+      - app
+
+volumes:
+  scan_data:

@@ -1,0 +1,165 @@
+rules:
+  - id: win-privilege-escalation-ctypes
+    languages: [python]
+    patterns:
+      - pattern-either:
+          - pattern: ctypes.windll.advapi32.LookupPrivilegeValue(...)
+          - pattern: ctypes.windll.advapi32.AdjustTokenPrivileges(...)
+          - pattern: ctypes.windll.kernel32.OpenProcessToken(...)
+    message: "Posible escalado de privilegios vía ctypes"
+    severity: ERROR
+    metadata:
+      cwe: CWE-250
+      mitre: T1068
+
+  - id: win-privilege-escalation-c
+    languages: [c, cpp]
+    patterns:
+      - pattern-either:
+          - pattern: NtSetInformationToken(...)
+          - pattern: AdjustTokenPrivileges(...)
+          - pattern: SetTokenInformation(...)
+    message: "Llamada a API de escalado de privilegios de Windows"
+    severity: ERROR
+    metadata:
+      cwe: CWE-250
+      mitre: T1068
+
+  - id: win-runas-escalation
+    languages: [csharp, vb]
+    patterns:
+      - pattern-either:
+          - pattern: Process.Start(new ProcessStartInfo { UseShellExecute = true, Verb = "runas" })
+          - pattern: ShellExecute(..., "runas", ...)
+    message: "Uso de runas para elevar privilegios"
+    severity: WARNING
+    metadata:
+      cwe: CWE-250
+
+  - id: win-remote-memory-access
+    languages: [c, cpp]
+    patterns:
+      - pattern-either:
+          - pattern: ReadProcessMemory(...)
+          - pattern: WriteProcessMemory(...)
+          - pattern: VirtualAllocEx(...)
+          - pattern: VirtualProtectEx(...)
+    message: "Acceso a memoria de otro proceso (posible code injection)"
+    severity: ERROR
+    metadata:
+      cwe: CWE-748
+      mitre: T1055
+
+  - id: win-remote-thread
+    languages: [c, cpp]
+    patterns:
+      - pattern-either:
+          - pattern: CreateRemoteThread(...)
+          - pattern: NtCreateThreadEx(...)
+    message: "Creación de hilo remoto (técnica de code injection)"
+    severity: ERROR
+    metadata:
+      cwe: CWE-748
+      mitre: T1055.003
+
+  - id: win-registry-write
+    languages: [c, cpp]
+    patterns:
+      - pattern-either:
+          - pattern: RegSetValueEx(...)
+          - pattern: RegCreateKeyEx(...)
+          - pattern: RegSetKeyValue(...)
+    message: "Escritura en registro de Windows"
+    severity: WARNING
+    metadata:
+      cwe: CWE-925
+
+  - id: win-registry-run-key
+    languages: [python, powershell, batch]
+    patterns:
+      - pattern-either:
+          - pattern: |
+              ... "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" ...
+          - pattern: |
+              ... "HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" ...
+          - pattern: |
+              ... "Software\\Microsoft\\Windows\\CurrentVersion\\Run" ...
+    message: "Persistencia en Run key del registro"
+    severity: ERROR
+    metadata:
+      mitre: T1547.001
+
+  - id: win-download-and-execute
+    languages: [powershell]
+    patterns:
+      - pattern-either:
+          - pattern: Invoke-Expression (New-Object Net.WebClient).DownloadString(...)
+          - pattern: IEX (New-Object Net.WebClient).DownloadString(...)
+          - pattern: Start-BitsTransfer ... ; ... | Invoke-Expression
+    message: "Descarga y ejecución remota en PowerShell"
+    severity: ERROR
+    metadata:
+      mitre: T1059.001
+
+  - id: win-curl-pipe-bash
+    languages: [bash, sh]
+    patterns:
+      - pattern-either:
+          - pattern: curl ... | bash
+          - pattern: wget ... | sh
+    message: "Descarga y ejecución remota vía curl/wget"
+    severity: ERROR
+    metadata:
+      mitre: T1059.004
+
+  - id: win-keylogger-api
+    languages: [c, cpp]
+    patterns:
+      - pattern-either:
+          - pattern: SetWindowsHookEx(WH_KEYBOARD_LL, ...)
+          - pattern: SetWindowsHookEx(WH_KEYBOARD, ...)
+          - pattern: GetAsyncKeyState(...)
+    message: "Posible keylogger (hook de teclado)"
+    severity: ERROR
+    metadata:
+      cwe: CWE-200
+      mitre: T1056.001
+
+  - id: win-schtasks-persistence
+    languages: [batch, powershell, python]
+    patterns:
+      - pattern-either:
+          - pattern: |
+              ... schtasks /create ...
+          - pattern: |
+              ... schtasks ... /create ...
+          - pattern: |
+              ... "schtasks" ... "/create" ...
+    message: "Creación de tarea programada (persistencia)"
+    severity: WARNING
+    metadata:
+      mitre: T1053.005
+
+  - id: win-process-hollowing
+    languages: [c, cpp]
+    patterns:
+      - pattern: |
+          NtUnmapViewOfSection(...)
+          ...
+          WriteProcessMemory(...)
+    message: "Patrón de process hollowing"
+    severity: ERROR
+    metadata:
+      mitre: T1055.012
+
+  - id: win-amd64-syscall-direct
+    languages: [asm]
+    patterns:
+      - pattern: |
+          mov r10, rcx
+          ...
+          syscall
+    message: "Syscall directo (posible evasión de EDR)"
+    severity: WARNING
+    metadata:
+      mitre: T1211
