@@ -24,8 +24,9 @@ from services.cve_updater import (
     save_scan_status,
     update_cves,
 )
-from services.openai_analyzer import analyze_repository
-from services.hybrid_analysis import analyze_suspicious_file
+from services.groq_analyzer import analyze_repository
+from services.api_validator import validate_api_keys
+from services.virustotal_sandbox import summarize_sandbox_results
 from services.repo_fetcher import cleanup_job, create_job, extract_zip, fetch_github
 from services.report_builder import build_report
 from services.semgrep_scanner import scan_repository
@@ -85,13 +86,53 @@ def set_status(job_id: str, phase: str, progress: int, done: bool = False, error
     save_scan_status(job_id, jobs[job_id]["status"])
 
 
-async def run_scan(job_id: str, work_dir: Path, files: list[str], warnings: list[str] | None = None) -> None:
+async def run_scan(
+    job_id: str,
+    work_dir: Path,
+    files: list[str],
+    warnings: list[str] | None = None,
+    allow_public_uploads: bool = False,
+) -> None:
     phase_errors: list[dict[str, str]] = []
     warnings = warnings or []
 
     set_status(job_id, "clamav_vt", 10)
-    clamav_task = asyncio.create_task(scan_clamav(work_dir, files))
-    vt_task = asyncio.create_task(scan_virustotal(work_dir, files))
+    clamav_total = min(len(files), 100)
+    vt_total = sum(
+        1 for name in files
+        if Path(name).suffix.lower() in {".exe", ".dll", ".sys", ".bin", ".scr", ".com", ".bat", ".cmd", ".ps1", ".vbs"}
+        and (work_dir / name).is_file()
+    )
+    completed_units = {"clamav": 0, "virustotal": 0}
+    total_units = {"clamav": clamav_total, "virustotal": vt_total}
+
+    async def report_parallel_progress(scanner: str, completed: int, total: int) -> None:
+        completed_units[scanner] = completed
+        if total == 0:
+            total_units[scanner] = 0
+        fractions = [
+            1.0 if total_units[name] == 0 else completed_units[name] / total_units[name]
+            for name in ("clamav", "virustotal")
+        ]
+        progress = 10 + round(25 * sum(fractions) / len(fractions))
+        current_progress = jobs[job_id]["status"]["progress"]
+        if progress > current_progress:
+            set_status(job_id, "clamav_vt", progress)
+
+    clamav_task = asyncio.create_task(
+        scan_clamav(
+            work_dir,
+            files,
+            on_progress=lambda completed, total: report_parallel_progress("clamav", completed, total),
+        )
+    )
+    vt_task = asyncio.create_task(
+        scan_virustotal(
+            work_dir,
+            files,
+            on_progress=lambda completed, total: report_parallel_progress("virustotal", completed, total),
+        )
+    )
     clamav, virustotal = await asyncio.gather(clamav_task, vt_task, return_exceptions=True)
     if isinstance(clamav, Exception):
         clamav_error = str(clamav)
@@ -119,21 +160,21 @@ async def run_scan(job_id: str, work_dir: Path, files: list[str], warnings: list
         semgrep = []
         phase_errors.append({"phase": "semgrep", "message": str(exc)})
 
-    set_status(job_id, "openai", 65)
+    set_status(job_id, "groq", 65)
     previous = clamav + virustotal + semgrep
     try:
         llm = await analyze_repository(work_dir, previous)
     except Exception as exc:
         llm = {
             "veredicto": "WARNING",
-            "resumen": "El analizador OpenAI no estuvo disponible. Se conservaron los hallazgos locales.",
+            "resumen": f"Groq no pudo analizar el proyecto: {exc} Se conservaron los hallazgos locales.",
             "hallazgos": [],
             "flujo_mermaid": "graph TD\n  A[Analisis local]",
         }
-        phase_errors.append({"phase": "openai", "message": str(exc)})
+        phase_errors.append({"phase": "groq", "message": str(exc)})
     else:
         if llm.get("configuration_error"):
-            phase_errors.append({"phase": "openai", "message": llm["configuration_error"]})
+            phase_errors.append({"phase": "groq", "message": llm["configuration_error"]})
 
     set_status(job_id, "sandbox", 85)
     has_critical = (
@@ -144,10 +185,14 @@ async def run_scan(job_id: str, work_dir: Path, files: list[str], warnings: list
     )
     sandbox: dict[str, Any] = {"available": False, "warning": "Sandbox no ejecutado"}
     if has_critical:
-        try:
-            sandbox = await analyze_suspicious_file(work_dir, files)
-        except Exception as exc:
-            sandbox = {"available": False, "warning": "Sandbox no disponible → análisis manual recomendado", "error": str(exc)}
+        sandbox = await summarize_sandbox_results(
+            work_dir,
+            files,
+            virustotal,
+            allow_public_uploads=allow_public_uploads,
+        )
+        if sandbox.get("error"):
+            phase_errors.append({"phase": "sandbox", "message": sandbox["error"]})
 
     report = build_report(
         job_id, clamav, virustotal, semgrep, llm, sandbox, warnings, phase_errors
@@ -171,13 +216,16 @@ async def start_scan(
     file: UploadFile | None = File(default=None),
 ):
     repo_url: str | None = None
+    allow_public_uploads = False
     content_type = request.headers.get("content-type", "")
     if "application/json" in content_type:
         payload = await request.json()
         repo_url = payload.get("repo_url")
+        allow_public_uploads = payload.get("allow_public_uploads") is True
     elif "multipart/form-data" in content_type:
         form = await request.form()
         repo_url = form.get("repo_url")
+        allow_public_uploads = str(form.get("allow_public_uploads", "")).lower() == "true"
 
     if not repo_url and not file:
         raise HTTPException(status_code=400, detail="Provide repo_url or ZIP file")
@@ -212,7 +260,13 @@ async def start_scan(
                     raise ValueError("Uploaded ZIP is missing")
                 files = extract_zip(uploaded_zip, work_dir)
                 uploaded_zip.unlink(missing_ok=True)
-            await run_scan(job_id, work_dir, files, warnings)
+            await run_scan(
+                job_id,
+                work_dir,
+                files,
+                warnings,
+                allow_public_uploads=allow_public_uploads,
+            )
         except Exception as exc:
             set_status(job_id, "error", 100, done=True, error=str(exc))
 
@@ -258,8 +312,7 @@ async def health() -> dict[str, Any]:
         "status": "ok",
         "apis": {
             "virustotal": bool(get_secret("vt_api_key")),
-            "openai": bool(get_secret("openai_api_key")),
-            "hybrid_analysis": bool(get_secret("hybrid_api_key")),
+            "groq": bool(get_secret("groq_api_key")),
             "nvd": bool(get_secret("nvd_api_key")),
         },
     }
@@ -269,11 +322,10 @@ async def health() -> dict[str, Any]:
 async def api_config_status() -> dict[str, Any]:
     configured = configured_status()
     return {
-        "ready": configured.get("openai_api_key", False) and configured.get("vt_api_key", False),
+        "ready": configured.get("groq_api_key", False) and configured.get("vt_api_key", False),
         "configured": {
-            "openai": configured.get("openai_api_key", False),
+            "groq": configured.get("groq_api_key", False),
             "virustotal": configured.get("vt_api_key", False),
-            "hybrid_analysis": configured.get("hybrid_api_key", False),
             "nvd": configured.get("nvd_api_key", False),
         },
     }
@@ -281,15 +333,30 @@ async def api_config_status() -> dict[str, Any]:
 
 @app.post("/api/config")
 async def configure_api_keys(keys: RuntimeApiKeys) -> dict[str, Any]:
-    if configured_status().get("openai_api_key") or configured_status().get("vt_api_key"):
-        raise HTTPException(
-            status_code=409,
-            detail="API keys are already configured. Restart the application to configure them again.",
-        )
+    groq_api_key = keys.groq_api_key.get_secret_value().strip()
+    vt_api_key = keys.vt_api_key.get_secret_value().strip()
+    if not groq_api_key or not vt_api_key:
+        raise HTTPException(status_code=422, detail="Groq y VirusTotal requieren una API key.")
+    nvd_api_key = keys.nvd_api_key.get_secret_value().strip()
+    clear_secrets()
+    checks = await validate_api_keys(
+        groq_api_key,
+        vt_api_key,
+        nvd_api_key,
+    )
+    if not all(check["valid"] for check in checks.values()):
+        return {
+            "ready": False,
+            "configured": {
+                "groq": False,
+                "virustotal": False,
+                "nvd": False,
+            },
+            "checks": checks,
+        }
     set_secrets({
-        "openai_api_key": keys.openai_api_key.get_secret_value(),
-        "vt_api_key": keys.vt_api_key.get_secret_value(),
-        "hybrid_api_key": keys.hybrid_api_key.get_secret_value(),
-        "nvd_api_key": keys.nvd_api_key.get_secret_value(),
+        "groq_api_key": groq_api_key,
+        "vt_api_key": vt_api_key,
+        "nvd_api_key": nvd_api_key,
     })
-    return await api_config_status()
+    return {**await api_config_status(), "checks": checks}

@@ -1,7 +1,8 @@
+import asyncio
 import socket
 import struct
 from pathlib import Path
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 from config import CLAMAV_HOST, CLAMAV_PORT
 
@@ -33,14 +34,25 @@ def scan_bytes_clamd(content: bytes) -> tuple[bool, str | None]:
     return infected, virus_name
 
 
-async def scan_files(work_dir: Path, files: list[str]) -> list[dict[str, Any]]:
+async def scan_files(
+    work_dir: Path,
+    files: list[str],
+    on_progress: Callable[[int, int], Awaitable[None]] | None = None,
+) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
-    for file_name in files[:100]:
+    scan_files = files[:100]
+    total = len(scan_files)
+    if on_progress and total == 0:
+        await on_progress(0, 0)
+    for completed, file_name in enumerate(scan_files, start=1):
         path = work_dir / file_name
         if not path.is_file():
+            if on_progress:
+                await on_progress(completed, total)
             continue
         try:
-            infected, virus_name = scan_bytes_clamd(path.read_bytes())
+            content = await asyncio.to_thread(path.read_bytes)
+            infected, virus_name = await asyncio.to_thread(scan_bytes_clamd, content)
             results.append({
                 "file": file_name,
                 "infected": infected,
@@ -55,4 +67,6 @@ async def scan_files(work_dir: Path, files: list[str]) -> list[dict[str, Any]]:
                 "severity": "info",
                 "error": str(exc),
             })
+        if on_progress:
+            await on_progress(completed, total)
     return results

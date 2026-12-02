@@ -4,7 +4,13 @@ import { useRouter } from "next/navigation";
 import { FormEvent, useEffect, useState } from "react";
 import FileUpload from "@/components/FileUpload";
 import RepoUrlInput from "@/components/RepoUrlInput";
-import { configureApiKeys, getApiConfigStatus, RuntimeApiKeyPayload, startRepoScan, startZipScan } from "@/lib/api";
+import { ApiCheck, configureApiKeys, getApiConfigStatus, RuntimeApiKeyPayload, startRepoScan, startZipScan } from "@/lib/api";
+
+const API_CHECK_LABELS: Record<string, string> = {
+  groq: "Groq",
+  virustotal: "VirusTotal",
+  nvd: "NVD",
+};
 
 export default function Home() {
   const router = useRouter();
@@ -13,11 +19,13 @@ export default function Home() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [configReady, setConfigReady] = useState<boolean | null>(null);
+  const [editingKeys, setEditingKeys] = useState(false);
   const [savingKeys, setSavingKeys] = useState(false);
+  const [apiChecks, setApiChecks] = useState<Record<string, ApiCheck>>({});
+  const [allowPublicUploads, setAllowPublicUploads] = useState(false);
   const [keys, setKeys] = useState<RuntimeApiKeyPayload>({
-    openai_api_key: "",
+    groq_api_key: "",
     vt_api_key: "",
-    hybrid_api_key: "",
     nvd_api_key: "",
   });
 
@@ -35,9 +43,15 @@ export default function Home() {
     setSavingKeys(true);
     setError("");
     try {
-      await configureApiKeys(keys);
-      setKeys({ openai_api_key: "", vt_api_key: "", hybrid_api_key: "", nvd_api_key: "" });
-      setConfigReady(true);
+      const result = await configureApiKeys(keys);
+      setApiChecks(result.checks || {});
+      setConfigReady(result.ready);
+      if (result.ready) {
+        setKeys({ groq_api_key: "", vt_api_key: "", nvd_api_key: "" });
+        setEditingKeys(false);
+      } else {
+        setError("No se guardaron las claves. Corrige los servicios que fallaron para continuar.");
+      }
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Error al guardar las claves");
     } finally {
@@ -50,8 +64,8 @@ export default function Home() {
     setError("");
     try {
       const result = zipFile
-        ? await startZipScan(zipFile)
-        : await startRepoScan(repoUrl);
+        ? await startZipScan(zipFile, allowPublicUploads)
+        : await startRepoScan(repoUrl, allowPublicUploads);
       router.push(`/results/${result.job_id}`);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Error al iniciar el análisis");
@@ -69,22 +83,41 @@ export default function Home() {
           Revisa malware, privilegios, memoria remota, registro de Windows y patrones asociados a CVEs.
         </p>
       </div>
+      <nav aria-label="Pasos del análisis" className="mb-5 flex flex-wrap gap-3">
+        <button
+          type="button"
+          onClick={() => document.getElementById("api-config")?.scrollIntoView({ behavior: "smooth" })}
+          className="rounded-lg border border-zinc-700 px-4 py-2 text-sm text-zinc-200 hover:border-emerald-500"
+        >
+          1. Configurar APIs
+        </button>
+        <button
+          type="button"
+          disabled={configReady !== true || editingKeys}
+          onClick={() => document.getElementById("scan-source")?.scrollIntoView({ behavior: "smooth" })}
+          className="rounded-lg border border-zinc-700 px-4 py-2 text-sm text-zinc-200 hover:border-emerald-500 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          2. Seleccionar proyecto
+        </button>
+      </nav>
       <section className="space-y-6 rounded-xl border border-zinc-800 bg-zinc-900/60 p-5 sm:p-8">
+        <div id="api-config" className="scroll-mt-6">
         {configReady === null ? (
           <p className="text-sm text-zinc-400">Comprobando configuración segura…</p>
-        ) : !configReady ? (
+        ) : !configReady || editingKeys ? (
           <form onSubmit={saveKeys} className="space-y-4 rounded-lg border border-amber-700/60 bg-amber-950/20 p-4">
             <div>
               <h2 className="font-semibold text-amber-300">Configura las API keys</h2>
               <p className="mt-1 text-sm text-zinc-400">
-                OpenAI y VirusTotal son obligatorias. Hybrid Analysis y NVD son opcionales.
-                Las claves solo se mantienen en la memoria del servidor y se borran al apagarlo.
+                Groq y VirusTotal son necesarias; NVD es opcional. Groq ofrece uso gratuito sujeto a límites.
+                Al continuar se hacen peticiones de prueba, incluida una generación breve de Groq.
+                El código fuente se enviará a Groq para el análisis. Las claves solo se guardan en memoria si las comprobaciones
+                pasan y se borran al apagar el servidor.
               </p>
             </div>
             {([
-              ["openai_api_key", "OpenAI API key", true],
+              ["groq_api_key", "Groq API key (gratuita)", true],
               ["vt_api_key", "VirusTotal API key", true],
-              ["hybrid_api_key", "Hybrid Analysis API key (opcional)", false],
               ["nvd_api_key", "NVD API key (opcional)", false],
             ] as const).map(([field, label, required]) => (
               <label key={field} className="block text-sm text-zinc-300">
@@ -105,14 +138,51 @@ export default function Home() {
               disabled={savingKeys}
               className="w-full rounded-lg border border-amber-600 px-4 py-2 font-semibold text-amber-300 disabled:opacity-50"
             >
-              {savingKeys ? "Configurando..." : "Guardar solo en memoria"}
+              {savingKeys ? "Verificando APIs..." : editingKeys ? "Verificar y actualizar claves" : "Verificar y guardar claves"}
             </button>
+            {Object.keys(apiChecks).length > 0 && (
+              <ul aria-live="polite" className="space-y-2 rounded-lg border border-zinc-800 bg-zinc-950/60 p-3 text-sm">
+                {Object.entries(apiChecks).map(([name, check]) => (
+                  <li key={name} className={check.valid ? "text-emerald-300" : "text-red-300"}>
+                    <span className="font-semibold">
+                      {check.valid ? "✓" : "✕"} {API_CHECK_LABELS[name] || name}:
+                    </span>{" "}
+                    {check.message}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {editingKeys && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingKeys(false);
+                  setError("");
+                  setKeys({ groq_api_key: "", vt_api_key: "", nvd_api_key: "" });
+                }}
+                className="w-full rounded-lg border border-zinc-700 px-4 py-2 text-sm text-zinc-300 hover:border-zinc-500"
+              >
+                Cancelar edición
+              </button>
+            )}
           </form>
         ) : (
-          <p className="rounded-lg border border-emerald-800 bg-emerald-950/20 p-3 text-sm text-emerald-300">
-            APIs configuradas en memoria. Al reiniciar el servidor tendrás que introducirlas de nuevo.
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-800 bg-emerald-950/20 p-3">
+            <p className="text-sm text-emerald-300">
+              APIs configuradas en memoria. Al reiniciar el servidor tendrás que introducirlas de nuevo.
+            </p>
+            <button
+              type="button"
+              onClick={() => setEditingKeys(true)}
+              className="rounded-lg border border-emerald-700 px-3 py-2 text-sm text-emerald-300 hover:bg-emerald-950"
+            >
+              Cambiar API keys
+            </button>
+          </div>
         )}
+        </div>
+        {configReady === true && !editingKeys ? (
+        <div id="scan-source" className="scroll-mt-6 space-y-6">
         <div>
           <label className="mb-2 block text-sm text-zinc-300">Repositorio de GitHub</label>
           <RepoUrlInput value={repoUrl} onChange={(value) => { setRepoUrl(value); setZipFile(null); }} />
@@ -122,6 +192,19 @@ export default function Home() {
           <label className="mb-2 block text-sm text-zinc-300">Archivo ZIP</label>
           <FileUpload onFile={(file) => { setZipFile(file); setRepoUrl(""); }} />
         </div>
+        <label className="flex items-start gap-3 rounded-lg border border-amber-900/70 bg-amber-950/20 p-3 text-sm text-amber-200">
+          <input
+            type="checkbox"
+            checked={allowPublicUploads}
+            onChange={(event) => setAllowPublicUploads(event.target.checked)}
+            className="mt-1 accent-amber-500"
+          />
+          <span>
+            Permitir enviar un archivo sospechoso a VirusTotal para análisis de comportamiento. Es opcional;
+            el archivo podrá ser compartido públicamente por VirusTotal. Si no marcas esta casilla, solo se
+            consultarán informes existentes y no se subirá ningún archivo.
+          </span>
+        </label>
         {error && <p className="text-sm text-red-400">{error}</p>}
         <button
           disabled={configReady !== true || loading || (!repoUrl && !zipFile)}
@@ -130,6 +213,13 @@ export default function Home() {
         >
           {loading ? "Iniciando..." : "Analizar"}
         </button>
+        </div>
+        ) : (
+          <div id="scan-source" className="scroll-mt-6 rounded-lg border border-zinc-800 bg-zinc-950/40 p-4 text-sm text-zinc-400">
+            {error && <p className="mb-3 text-red-400">{error}</p>}
+            Verifica primero las API keys. La selección de repositorio o ZIP se desbloqueará cuando las comprobaciones necesarias terminen correctamente.
+          </div>
+        )}
       </section>
       <footer className="mt-10 border-t border-zinc-800 pt-6">
         <h2 className="mb-3 text-sm font-semibold text-zinc-300">Obtener API keys</h2>
@@ -140,13 +230,8 @@ export default function Home() {
             </a>
           </li>
           <li>
-            <a className="text-emerald-400 hover:underline" href="https://platform.openai.com/api-keys" target="_blank" rel="noopener noreferrer">
-              OpenAI API key (portal oficial)
-            </a>
-          </li>
-          <li>
-            <a className="text-emerald-400 hover:underline" href="https://hybrid-analysis.com/signup" target="_blank" rel="noopener noreferrer">
-              Hybrid Analysis
+            <a className="text-emerald-400 hover:underline" href="https://console.groq.com/keys" target="_blank" rel="noopener noreferrer">
+              Groq API key (nivel gratuito)
             </a>
           </li>
           <li>

@@ -55,12 +55,18 @@ def build_report(
     for raw in llm.get("hallazgos", []):
         findings.append(normalize_finding(raw))
 
-    if sandbox.get("verdict") in {"malicious", "suspicious"}:
+    sandbox_verdicts = [
+        str(verdict.get("category") or verdict.get("verdict") or "").lower()
+        for report in sandbox.get("reports", [])
+        for verdict in report.get("verdicts", {}).values()
+        if isinstance(verdict, dict)
+    ]
+    if any(verdict in {"malicious", "suspicious"} for verdict in sandbox_verdicts):
         findings.append(normalize_finding({
             "tipo": "malware",
             "severidad": "critical",
-            "descripcion": f"Hybrid Analysis clasificó el contenido como {sandbox['verdict']}",
-            "recomendacion": "No ejecutes ni distribuyas el archivo; realiza análisis forense.",
+            "descripcion": "VirusTotal reporta un veredicto de comportamiento malicioso o sospechoso.",
+            "recomendacion": "No ejecutes ni distribuyas el archivo; valida los resultados de sandbox de VirusTotal.",
         }))
 
     highest = "LIMPIO"

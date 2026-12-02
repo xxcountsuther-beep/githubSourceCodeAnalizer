@@ -8,7 +8,7 @@ SEMGREP_RULES_DIR = Path(os.getenv("SEMGREP_RULES_DIR", "/data/semgrep_rules"))
 WINDOWS_DOCS_DIR = Path(os.getenv("WINDOWS_DOCS_DIR", "/data/windows_docs"))
 MAX_UPLOAD_SIZE = 50 * 1024 * 1024
 
-OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 CLAMAV_HOST = os.getenv("CLAMAV_HOST", "clamav")
 CLAMAV_PORT = int(os.getenv("CLAMAV_PORT", "3310"))
 FRONTEND_ORIGINS = [

@@ -46,9 +46,8 @@ class ScanRequest(BaseModel):
 
 
 class RuntimeApiKeys(BaseModel):
-    openai_api_key: SecretStr
+    groq_api_key: SecretStr
     vt_api_key: SecretStr
-    hybrid_api_key: SecretStr = SecretStr("")
     nvd_api_key: SecretStr = SecretStr("")
 
 
